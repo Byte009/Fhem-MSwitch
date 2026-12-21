@@ -1,3 +1,4 @@
 Version
 7.73
-Bugfix Eventverteiler mit Bedingung
+MSwitch_Config wird nach einem Update beim FHEM-Neustart automatisch erneuert. Die persönlichen Einstellungen bleiben erhalten.
+Im Config-Device kannst du zwischen Normal und Beta wechseln. Vor dem Wechsel bitte ein Backup erstellen.
