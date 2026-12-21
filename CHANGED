@@ -1,5 +1,5 @@
 Version
-7.73
+7.74
 21.12.2026 – Config-Service nach dem Neustart mit der installierten Vorlage abgeglichen. Status und Zeitstempel im Device. Manuell mit set MSwitch_Config refreshConfig aktualisieren.
 MSwitch_Config auf Backup/Restore, Systemkorrekturen, Hilfseinstellungen und Modulversion reduziert.
 Normal- und Beta-Version lassen sich unabhängig von der Versionsnummer installieren.

@@ -1,4 +1,4 @@
 Version
-7.73
+7.74
 Config-Service nach dem Neustart mit der installierten Vorlage abgeglichen. Status und Zeitstempel im Device. Manuell mit set MSwitch_Config refreshConfig aktualisieren.
 Im Config-Device kannst du zwischen Normal und Beta wechseln. Vor dem Wechsel bitte ein Backup erstellen.
