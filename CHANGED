@@ -1,6 +1,5 @@
 Version
 7.73
-Bugfix Eventverteiler mit Bedingung
 MSwitch_Config auf Backup/Restore, Systemkorrekturen, Hilfseinstellungen und Modulversion reduziert.
 Normal- und Beta-Version lassen sich unabhängig von der Versionsnummer installieren.
 Beim FHEM-Neustart nach einem Update lädt MSwitch_Config die neue Vorlage und behält persönliche Einstellungen bei.
