@@ -630,6 +630,7 @@ sub MSwitch_Initialize($) {
     $hash->{DelayedShutdownFn}       = "MSwitch_delayed_Shutdown";
     $hash->{AttrList}                = $attrresetlist;
     $hash->{helper}{countdownstatus} = "inactive";
+    InternalTimer(gettimeofday() + 1, "MSwitch_RefreshConfig", "reload", 0) if $init_done;
 }
 ####################
 
@@ -728,88 +729,115 @@ sub MSwitch_Shutdown_end($) {
 }
 
 #####################################
-# MSW_CONFIG_AUTO_REFRESH_773
-# File identity changes even on a forced reinstall of the same version.
-sub MSwitch_ConfigStamp() {
-    require Time::HiRes;
-    my @stamp;
-    for my $path (__FILE__, "./$conffile") {
-        my @st = Time::HiRes::stat($path);
-        return "" unless @st && $st[7];
-        push @stamp, @st[0,1,7,9,10];
-    }
-    return join("-", @stamp);
-}
-
+# Refresh the service after FHEM has restored both configuration and readings.
 sub MSwitch_RefreshConfig($) {
     my ($phase) = @_;
-    my $name = "MSwitch_Config";
+    my $name = 'MSwitch_Config';
     my $ch = $defs{$name};
-    return unless $ch && $ch->{TYPE} eq "MSwitch"
-        && ReadingsVal($name, ".msconfig", 0) eq "1";
-    my $stamp = MSwitch_ConfigStamp();
-    my $old = ReadingsVal($name, ".mswConfigStamp", "");
-    return if $old eq $stamp && length $stamp;
-    # Transfer the new template before shutdown even when the next module
-    # (e.g. a different update channel) has no refresh hook of its own.
-    return if $phase eq "shutdown" && !length $old;
+    return unless $ch && ($ch->{TYPE} // '') eq 'MSwitch'
+        && ReadingsVal($name,'.msconfig',0) eq '1';
+    return if $ch->{helper}{mswRefreshBusy};
+    local $ch->{helper}{mswRefreshBusy} = 1;
+    my $branch = 'Normal';
+    my $label = "$branch $version";
+    my $root = AttrVal('global','modpath','.');
+    my $path = "$root/$conffile";
+    my $changed = 0;
     my $ok = eval {
-        die "Modul oder Vorlage fehlt" unless length $stamp;
-        open(my $fh, "<:raw", "./$conffile") or die "Vorlage nicht lesbar: $!";
+        require Time::HiRes;
+        my $identity = sub {
+            my @parts = ($branch,$version);
+            for my $file ("$root/FHEM/98_MSwitch.pm", $path) {
+                my @st = Time::HiRes::stat($file);
+                die "Datei fehlt: $file" unless @st && $st[7];
+                push @parts, @st[0,1,7,9,10];
+            }
+            return join('-',@parts);
+        };
+        my $stamp = $identity->();
+        open(my $fh,'<:raw',$path) or die "Vorlage nicht lesbar: $!";
         my $hex = do { local $/; <$fh> };
         close $fh;
-        die "Ungueltige HEX-Vorlage" unless defined $hex && $hex =~ /\A(?:[a-fA-F0-9]{2})+\s*\z/;
+        die "Ungueltige HEX-Vorlage" unless defined $hex && $hex =~ /\A[0-9a-fA-F]+\s*\z/;
+        $hex =~ s/\s+\z//;
+        die "Unvollstaendige HEX-Vorlage" if length($hex) % 2;
         my $src = MSwitch_Asc($hex);
-        my (%r, %a);
+        my (%r,%a);
         for my $line (split /\r?\n/, $src) {
             next unless $line =~ /^#([SA]) (\S+) -> (.*)$/;
             my ($kind,$key,$val) = ($1,$2,$3);
             $val =~ s/#\[nl\]/\n/g;
-            if ($kind eq "S") { $r{$key} = $val; }
+            if ($kind eq 'S') { $r{$key} = $val; }
             else { $a{$key} = $val; }
         }
-        die "Unvollstaendige Config-Vorlage" unless
-            $src =~ /^#N -> MSwitch_Config\r?$/m && ($r{".msconfig"} // "") eq "1"
-            && $r{".sysconf"} && $r{".sysconf"} =~ m{</script>}i
-            && $r{".Device_Affected"} && $r{".Device_Affected_Details_new"}
-            && ($a{MSwitch_Modul_Mode} // "") eq "1"
-            && $a{setList} && $a{readingList} && $stamp eq MSwitch_ConfigStamp();
-        # Rebuild only template-owned fields. Keep FUUID, room and user settings.
-        for my $key (qw(.sysconf .Device_Affected_Details_new)) {
-            $r{$key} = MSwitch_Hex($r{$key});
+        die "Falsche oder unvollstaendige Config-Vorlage" unless
+            $src =~ /^#N -> MSwitch_Config\r?$/m && ($r{'.msconfig'} // '') eq '1'
+            && ($r{'.V_Check'} // '') eq $vupdate
+            && ($r{'.sysconf'} // '') =~ m{</script>}i
+            && index($r{'.sysconf'},qq{data-msw-service="$branch"}) >= 0
+            && $r{'.Device_Affected'} && $r{'.Device_Affected_Details_new'}
+            && ($a{MSwitch_Modul_Mode} // '') eq '1' && $a{setList} && $a{readingList}
+            && ($a{MSwitch_INIT} // '') eq 'cfg' && $stamp eq $identity->();
+        for my $key (qw(.sysconf .Device_Affected_Details_new .Trigger_condition)) {
+            $r{$key} = MSwitch_Hex($r{$key}) if exists $r{$key};
         }
-        for my $key (qw(setList readingList MSwitch_setList devStateIcon)) {
-            if (exists $a{$key}) { $attr{$name}{$key} = $a{$key}; }
-            else { delete $attr{$name}{$key}; }
-        }
-        for my $key (keys %r) {
-            next unless $key =~ /\A(?:\.sysconf|\.Device_Affected(?:_Details_new)?|\.Distributor|\.Trigger_time_[1-5]|\.Device_Events|\.Trigger_(?:on|off|device|cmd_on|cmd_off))\z/
-                || !exists $ch->{READINGS}{$key};
-            readingsSingleUpdate($ch, $key, $r{$key}, 0);
-        }
-        delete @{$data{MSwitch}{$name}}{qw(Device_Affected_Details TCond setlist)};
-        if ($phase ne "shutdown") {
+        my @attrs = qw(setList readingList MSwitch_setList devStateIcon MSwitch_SysExtension MSwitch_Modul_Mode);
+        my @owned = grep { /\A(?:\.V_Check|\.sysconf|\.Trigger_condition|\.Device_Affected(?:_Details_new)?|\.Distributor|\.Trigger_time_[1-5]|\.Device_Events|\.Trigger_(?:on|off|device|cmd_on|cmd_off))\z/ } keys %r;
+        my $matches = sub {
+            for my $key (@attrs) {
+                return 0 if exists($attr{$name}{$key}) != exists($a{$key});
+                return 0 if exists $a{$key} && $attr{$name}{$key} ne $a{$key};
+            }
+            for my $key (@owned) {
+                return 0 if ReadingsVal($name,$key,'') ne $r{$key};
+            }
+            return 1;
+        };
+        if ($phase eq 'manual' || $stamp ne ReadingsVal($name,'.mswConfigStamp','')
+            || !$matches->() || ReadingsVal($name,'MSwitch_ConfigUpdate','') !~ /^Aktualisiert /) {
+            $changed = 1;
+            for my $key (@attrs) {
+                if (exists $a{$key}) { $attr{$name}{$key} = $a{$key}; }
+                else { delete $attr{$name}{$key}; }
+            }
+            my %owned = map { $_ => 1 } @owned;
+            for my $key (keys %r) {
+                next if !$owned{$key} && exists $ch->{READINGS}{$key};
+                readingsSingleUpdate($ch,$key,$r{$key},0);
+            }
+            readingsSingleUpdate($ch,'MSwitch_instVerion',$version,0);
+            delete @{$data{MSwitch}{$name}}{qw(Device_Affected_Details TCond setlist)};
             MSwitch_defineWidgets($ch);
             delete $ch->{helper}{eventtoid};
-            for my $line (split /\n/, $r{".Distributor"} // "") {
+            for my $line (split /\n/, $r{'.Distributor'} // '') {
                 my ($key,$val) = split /=>/, $line, 2;
                 $ch->{helper}{eventtoid}{$key} = $val if defined $val;
             }
+            MSwitch_set_dev($ch);
             MSwitch_Createtimer($ch);
+            die "Pruefung nach Import fehlgeschlagen" unless $matches->() && $stamp eq $identity->();
+            readingsSingleUpdate($ch,'.mswConfigStamp',$stamp,0);
+            readingsSingleUpdate($ch,'MSwitch_ConfigUpdate',"Aktualisiert - $label - ".TimeNow(),1);
         }
-        readingsSingleUpdate($ch, ".mswConfigStamp", $stamp, 0);
         1;
     };
-    Log3($name, $ok ? 3 : 1, $ok ? "$name: Vorlage nach Update neu geladen ($phase)"
-                                  : "$name: Config-Import fehlgeschlagen: $@");
+    if (!$ok) {
+        my $reason = $@ || 'Unbekannter Fehler';
+        Log3($name,1,"$name: Config-Import fehlgeschlagen: $reason");
+        my $msg = "Fehler - $label - ".TimeNow()." - siehe FHEM-Log";
+        readingsSingleUpdate($ch,'MSwitch_ConfigUpdate',$msg,1);
+        return $msg;
+    }
+    Log3($name,3,"$name: Config-Service aktualisiert ($label, $phase)") if $changed;
     return;
 }
+
 
 sub MSwitch_Shutdown($) {
     my ($hash) = @_;
     my $Name = $hash->{NAME};
 
-    MSwitch_RefreshConfig("shutdown") if $Name eq "MSwitch_Config";
+
     if ( $anzahlmswitch == 0 ) {
         @msw           = devspec2array("TYPE=MSwitch");
         $anzahlmswitch = @msw;
@@ -3421,6 +3449,11 @@ sub MSwitch_CreateSet($$$) {
 ################################
 sub MSwitch_Set($@) {
     my ( $hash, $name, $cmd, @args ) = @_;
+    if (defined $cmd && $cmd eq 'refreshConfig' && $name eq 'MSwitch_Config') {
+        return "Kein MSwitch-Config-Service" unless ReadingsVal($name,'.msconfig',0) eq '1';
+        return "Verwendung: set MSwitch_Config refreshConfig" if @args;
+        return MSwitch_RefreshConfig('manual');
+    }
     my $dynlist   = "";
     my $special   = '';
     my $setwidget = "";
@@ -4156,6 +4189,7 @@ $lastStates="restore_lastStates:cmd1,cmd2";
         my $statistic = "";
         my $alert     = "";
         my $zusatz ="$dynsetlist1 $dynsetentry $alert $dynsetlist $setList $setwidget $statistic";
+        $zusatz .= " refreshConfig:noArg" if $name eq 'MSwitch_Config' && ReadingsVal($name,'.msconfig',0) eq '1';
         if ( exists $hash->{helper}{config}
             && $hash->{helper}{config} eq "no_config" )
         {
@@ -14831,6 +14865,10 @@ sub MSwitch_checktrigger_new(@) {
 sub MSwitch_VersionUpdate($) {
     my ($hash)  = @_;
     my $Name    = $hash->{NAME};
+    if ($Name eq "MSwitch_Config" && ReadingsVal($Name,".msconfig",0) eq "1") {
+        InternalTimer(gettimeofday() + 1, "MSwitch_RefreshConfig", "structure", 0);
+        return;
+    }
     my $message = "";
     $message .= "MSwitch-Strukturupdate -> Autoupdate fuer MSwitch_Device $Name  \n";
 	my $test = ReadingsVal( $Name, '.Device_Affected_Details', 'no_device' );
@@ -14901,12 +14939,7 @@ sub MSwitch_VersionUpdate($) {
 	readingsSingleUpdate( $hash, ".Device_Events", "no_trigger", 0 );
 	 
 	
-	my @found_devices = devspec2array("TYPE=MSwitch:FILTER=.msconfig=1");
-    if ( @found_devices > 0){
-		fhem("delete TYPE=MSwitch:FILTER=.msconfig=1");
-		$message.="     -> Loesche Configdevice  $found_devices[0]\n";
-		 }
-    return;
+	    return;
 }
 
 ########################################
