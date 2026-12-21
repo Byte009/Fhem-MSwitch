@@ -117,7 +117,7 @@ $data{MSwitch}{Log}            = "all";
 
 if ( 1 == 1 ) {
     my $param = {
-        url     => "$updateinfolink",
+        url     => $updateinfolink . "?msw_ts=" . int(gettimeofday() * 1000000),
         timeout => 5,
         hash    => ''
         ,    # Muss gesetzt werden, damit die Callback funktion wieder $hash hat
