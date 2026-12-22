@@ -1,4 +1,3 @@
 Version
-7.75
-Config-Service nach dem Neustart mit der installierten Vorlage abgeglichen. Status und Zeitstempel im Device. Manuell mit set MSwitch_Config refreshConfig aktualisieren.
-Im Config-Device kannst du zwischen Normal und Beta wechseln. Vor dem Wechsel bitte ein Backup erstellen.
+7.8
+End of updates - MSwitch 7.x. Version 7.8 ist die letzte Version des 7er-Zweigs. Weiterhin nutzbar, jedoch keine weiteren Updates. Die Weiterentwicklung erfolgt im 8er-Zweig.
